@@ -48,6 +48,31 @@ curl --fail http://127.0.0.1:18280/api/auth/login \
 按 `coupon_disposition` 返回分组数量和复核数，可把 `group_totals` 中的键传给 `group` 取得组内分页。
 响应包含原始观测批次 SHA-256，便于下游追踪。
 
+## 送检与开烧排程
+
+送检会压碎陶板。获批的试烧抗折强度运行可作为窑次排程的底板，向开烧岗交接"哪些位已烧、每个位用什么板、送检哪块最值"。主计算见 `backend/src/domain/firing.py`。
+
+| 规则 | 实现 |
+|---|---|
+| 只用获批运行建排程 | 排程接口先校验运行已 `approve` 且 `succeeded` |
+| 送检前每占位须有替补 | 任一已占未开烧位没有在役替补时，送检返回 `409 slots_uncovered` |
+| 替补可调配但不可共用 | 每块替补板唯一占用一个位（库内部分唯一索引）；开烧时可按最大匹配重新调配 |
+| 挑哪块送检 | 在所有未排板里，选使待开烧板抗折预测区间**总宽度**期望缩减最多的那块（后验协方差秩一更新，精确期望） |
+| 符合工况 | 送检与替补都限定在标定工况包络（实测历史的经验范围）内 |
+| 预测下限过线 | 替补与开烧都要求预测下限 ≥ `minimum_mpa` |
+| 并发按确认先后、重试不重复 | 送检写 `confirmed_at` 并以 `Idempotency-Key` 幂等；占位与送检对同一块板由 `plate_claims` 唯一索引按提交先后定胜负 |
+| 实测入账后重估 | `record_measurement` 把实测值并入历史重估所有待开烧位 |
+| 跌线换板、尽量多保位 | 开烧时重估下限跌线的位改用合格替补；替补不足时按最大匹配保住尽可能多的排程位 |
+| 已开烧回读原预测区间 | 开烧把当时区间冻结进 `fired_*`，`GET` 回读不重算 |
+
+1. 分析员对获批运行 `POST /api/runs/{id}/firing-schedules`，体含 `name` 与 `slots`（`position`、`plate_id`）。返回逐位当前预测区间与 `shortfall`（缺替补的位）。
+2. 分析员 `POST /api/firing-schedules/{id}/substitutes`（`plate_ids`）批量配替补，或 `PUT /api/firing-schedules/{id}/slots/{slot_id}/substitute`（`plate_id`）单点调配。
+3. `GET /api/firing-schedules/{id}/recommendation` 返回按期望宽度缩减排序的送检候选。
+4. 分析员 `POST /api/firing-schedules/{id}/submissions`（`plate_id`，必带 `Idempotency-Key`）登记送检；重试返回原单、不重复压板。
+5. `POST /api/firing-schedules/{id}/submissions/{submission_id}/measurement`（`measured_bending_mpa`）实测入账并触发重估。
+6. `GET /api/firing-schedules/{id}/plan` 预览每位开烧动作；审核员 `POST /api/firing-schedules/{id}/fire`（可带 `Idempotency-Key`）执行开烧并生成回执。
+7. `GET /api/firing-schedules/{id}` 回读各位冻结区间与最近一次开烧回执。
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。

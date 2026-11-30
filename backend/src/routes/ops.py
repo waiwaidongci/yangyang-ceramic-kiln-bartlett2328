@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query
 
 from src.cache import client
 from src.database import pool
-from src.domain import contract, decision
+from src.domain import contract, decision, firing
 from src.enums import Role
 from src.models import audit
 from src.principal import require
@@ -30,6 +30,14 @@ def workflow():
         "observation": contract.Observation.model_json_schema(),
         "parameters": contract.Parameters.model_json_schema(),
         "handoff_rule": decision.RULE,
+        "firing_schedule": {
+            "reserve_rule": "每个已占未开烧位在送检前必须持有一块符合工况、预测下限过线的替补",
+            "substitute_rule": "替补可调配但不可共用（一个排程位一块）",
+            "test_selection": "从同窑未排板挑一块，使待开烧板抗折预测区间总宽度预计缩得最多",
+            "fire_rule": "实测入账后按重估预测下限决定能否开烧；跌线换板，替补不够时尽量多保住排程位",
+            "read_back": "已开烧位回读原预测区间",
+            "nominal_interval": 0.90,
+        },
     }
 
 
